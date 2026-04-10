@@ -8,8 +8,8 @@
 #include <File/File.hpp>
 #include <File/Macros.hpp>
 #include <GUI/Dumpers.hpp>
-#include <JSON/JSON.hpp>
 #include <USMapGenerator/Generator.hpp>
+#include <FlagsStringifier.hpp>
 #ifdef TEXT
 #undef TEXT
 #endif
@@ -18,12 +18,12 @@
 #include <Unreal/AActor.hpp>
 #include <Unreal/NameTypes.hpp>
 #include <Unreal/Searcher/ObjectSearcher.hpp>
-#include <Unreal/UClass.hpp>
-#include <Unreal/UFunction.hpp>
-#include <Unreal/UScriptStruct.hpp>
+#include <Unreal/CoreUObject/UObject/UnrealType.hpp>
+#include <Unreal/CoreUObject/UObject/Class.hpp>
 #include <Unreal/UnrealInitializer.hpp>
 #include <chrono>
 #include <imgui.h>
+#include <glaze/glaze.hpp>
 
 namespace RC::GUI::Dumpers
 {
@@ -90,17 +90,17 @@ namespace RC::GUI::Dumpers
         auto location = root_component->GetValuePtrByPropertyNameInChain<FVector>(FromCharTypePtr<TCHAR>(STR("RelativeLocation")));
         FString location_string{};
         location_property->ExportTextItem(location_string, location, nullptr, nullptr, 0);
-        root_actor_buffer.append(fmt::format(STR("\"{}\","), location_string.GetCharArray()));
+        root_actor_buffer.append(fmt::format(STR("\"{}\","), *location_string));
 
         auto rotation = root_component->GetValuePtrByPropertyNameInChain<FRotator>(FromCharTypePtr<TCHAR>(STR("RelativeRotation")));
         FString rotation_string{};
         rotation_property->ExportTextItem(rotation_string, rotation, nullptr, nullptr, 0);
-        root_actor_buffer.append(fmt::format(STR("\"{}\","), rotation_string.GetCharArray()));
+        root_actor_buffer.append(fmt::format(STR("\"{}\","), *rotation_string));
 
         auto scale = root_component->GetValuePtrByPropertyNameInChain<FVector>(FromCharTypePtr<TCHAR>(STR("RelativeScale3D")));
         FString scale_string{};
         scale_property->ExportTextItem(scale_string, scale, nullptr, nullptr, 0);
-        root_actor_buffer.append(fmt::format(STR("\"{}\","), scale_string.GetCharArray()));
+        root_actor_buffer.append(fmt::format(STR("\"{}\","), *scale_string));
 
         return root_actor_buffer;
     }
@@ -134,7 +134,7 @@ namespace RC::GUI::Dumpers
             static auto class_property = game_mode_base->GetPropertyByNameInChain(FromCharTypePtr<TCHAR>(STR("GameStateClass")));
             FString actor_class_string{};
             class_property->ExportTextItem(actor_class_string, &actor->GetClassPrivate(), nullptr, nullptr, 0);
-            actor_buffer.append(fmt::format(STR("{},"), actor_class_string.GetCharArray()));
+            actor_buffer.append(fmt::format(STR("{},"), *actor_class_string));
 
             // TODO: build system to handle other types of components - possibly including a way to specify which components to dump and which properties are important via a config file
             actor_buffer.append(generate_root_component_csv(*root_component));
@@ -157,7 +157,7 @@ namespace RC::GUI::Dumpers
                     static auto mesh_property = static_mesh_component_ptr->GetPropertyByNameInChain(FromCharTypePtr<TCHAR>(STR("StaticMesh")));
                     FString mesh_string{};
                     mesh_property->ExportTextItem(mesh_string, &mesh, nullptr, nullptr, 0);
-                    actor_buffer.append(fmt::format(STR("(StaticMesh={}',"), mesh_string.GetCharArray()));
+                    actor_buffer.append(fmt::format(STR("(StaticMesh={}',"), *mesh_string));
 
                     auto materials_for_each_body = [&](const UObject* material_interface) {
                         if (material_interface)
@@ -247,7 +247,7 @@ namespace RC::GUI::Dumpers
 
     static auto generate_actors_json_file(UClass* class_to_dump) -> StringType
     {
-        auto global_json_array = JSON::Array{};
+        glz::generic::array_t global_json_array{};
 
         size_t actor_count{};
         FindObjectSearcher(class_to_dump, AnySuperStruct::StaticClass()).ForEach([&](UObject* object) {
@@ -264,51 +264,177 @@ namespace RC::GUI::Dumpers
                 return LoopAction::Continue;
             }
 
-            auto& actor_json_object = global_json_array.new_object();
+            glz::generic actor_json_object = glz::generic::object_t{};
 
-            actor_json_object.new_string(STR("Name"), fmt::format(STR("Row_{}"), actor_count));
+            actor_json_object["Name"] = to_string(fmt::format(STR("Row_{}"), actor_count));
 
             static auto game_mode_base = UObjectGlobals::FindFirstOf(STR("GameModeBase"));
             static auto class_property = game_mode_base->GetPropertyByNameInChain(FromCharTypePtr<TCHAR>(STR("GameStateClass")));
             FString actor_class_string{};
             class_property->ExportTextItem(actor_class_string, &actor->GetClassPrivate(), nullptr, nullptr, 0);
-            actor_json_object.new_string(STR("Actor"), fmt::format(STR("{}"), StringViewType{actor_class_string.GetCharArray()}));
+            actor_json_object["Actor"] = to_string(fmt::format(STR("{}"), StringViewType{*actor_class_string}));
 
-            auto& root_component_json_object = actor_json_object.new_object(STR("RootComponent"));
+            glz::generic root_component_json_object = glz::generic::object_t{};
 
             FString root_component_class_string{};
             class_property->ExportTextItem(root_component_class_string, &(*root_component)->GetClassPrivate(), nullptr, nullptr, 0);
-            root_component_json_object.new_string(STR("SceneComponentClass"), fmt::format(STR("{}"), StringViewType{root_component_class_string.GetCharArray()}));
+            root_component_json_object["SceneComponentClass"] = to_string(fmt::format(STR("{}"), StringViewType{*root_component_class_string}));
 
-            auto& location_json_object = root_component_json_object.new_object(STR("Location"));
+            glz::generic location_json_object = glz::generic::object_t{};
             auto location = (*root_component)->GetValuePtrByPropertyNameInChain<FVector>(FromCharTypePtr<TCHAR>(STR("RelativeLocation")));
-            location_json_object.new_number(STR("X"), location->X());
-            location_json_object.new_number(STR("Y"), location->Y());
-            location_json_object.new_number(STR("Z"), location->Z());
+            location_json_object["X"] = location->X();
+            location_json_object["Y"] = location->Y();
+            location_json_object["Z"] = location->Z();
+            root_component_json_object["Location"] = std::move(location_json_object);
 
-            auto& rotation_json_object = root_component_json_object.new_object(STR("Rotation"));
+            glz::generic rotation_json_object = glz::generic::object_t{};
             auto rotation = (*root_component)->GetValuePtrByPropertyNameInChain<FRotator>(FromCharTypePtr<TCHAR>(STR("RelativeRotation")));
-            rotation_json_object.new_number(STR("Pitch"), rotation->GetPitch());
-            rotation_json_object.new_number(STR("Yaw"), rotation->GetYaw());
-            rotation_json_object.new_number(STR("Roll"), rotation->GetRoll());
+            rotation_json_object["Pitch"] = rotation->GetPitch();
+            rotation_json_object["Yaw"] = rotation->GetYaw();
+            rotation_json_object["Roll"] = rotation->GetRoll();
+            root_component_json_object["Rotation"] = std::move(rotation_json_object);
 
-            auto& scale_json_object = root_component_json_object.new_object(STR("Scale"));
+            glz::generic scale_json_object = glz::generic::object_t{};
             auto scale = (*root_component)->GetValuePtrByPropertyNameInChain<FVector>(FromCharTypePtr<TCHAR>(STR("RelativeScale3D")));
-            scale_json_object.new_number(STR("X"), scale->X());
-            scale_json_object.new_number(STR("Y"), scale->Y());
-            scale_json_object.new_number(STR("Z"), scale->Z());
+            scale_json_object["X"] = scale->X();
+            scale_json_object["Y"] = scale->Y();
+            scale_json_object["Z"] = scale->Z();
+            root_component_json_object["Scale"] = std::move(scale_json_object);
+
+            actor_json_object["RootComponent"] = std::move(root_component_json_object);
+            global_json_array.emplace_back(std::move(actor_json_object));
 
             ++actor_count;
             return LoopAction::Continue;
         });
 
-        int32_t indent_level{};
-        return global_json_array.serialize(JSON::ShouldFormat::Yes, &indent_level);
+        glz::generic json_root{std::move(global_json_array)};
+        if (auto result = glz::write<glz::opts{.prettify = true}>(json_root); result.has_value())
+        {
+            return ensure_str(result.value());
+        }
+        return {};
+    }
+
+    auto generate_object_as_json(UObject* object) -> StringType
+    {
+        if (!object)
+        {
+            Output::send<LogLevel::Error>(STR("Unable to dump object as JSON, object was invalid\n"));
+            return {};
+        }
+        glz::generic json{};
+        auto& meta = json["Meta"];
+        auto& values = json["Values"];
+        // Non-instance data.
+        {
+            auto& name_json = meta["NamePrivate"] = glz::generic::object_t{};
+            const auto name = object->GetNamePrivate();
+            name_json["String"] = to_string(name.ToString());
+            auto& name_components = name_json["Components"];
+            name_components["ComparisonIndex"] = name.GetComparisonIndex().ToUnstableInt();
+#ifdef WITH_CASE_PRESERVING_NAME
+            name_components["DisplayIndex"] = name.GetDisplayIndex();
+#else
+            name_components["DisplayIndex"] = nullptr;
+#endif
+            name_components["Number"] = name.GetNumber();
+        }
+        meta["Address"] = fmt::format("{:016X}", std::bit_cast<uintptr_t>(object));
+        {
+            auto& class_private = meta["ClassPrivate"] = glz::generic::object_t{};
+            class_private["Address"] = fmt::format("{:016X}", std::bit_cast<uintptr_t>(object->GetClassPrivate()));
+            class_private["Name"] = fmt::format("{}", to_string(object->GetClassPrivate()->GetName()));
+        }
+        meta["Path"] = fmt::format("{}", to_string(object->GetPathName()));
+        {
+            auto& object_flags = meta["ObjectFlags"];
+            const auto raw_unsafe_object_flags = ObjectFlagsStringifier::get_raw_flags(object);
+            object_flags["Raw"] = raw_unsafe_object_flags;
+            auto& object_flags_array = object_flags["Flags"];
+            auto& array = object_flags_array.data.emplace<glz::generic::array_t>();
+            const ObjectFlagsStringifier flags_stringifier{object};
+            for (int32_t i = 0; i < flags_stringifier.flag_parts.size(); ++i)
+            {
+                array.emplace_back(flags_stringifier.flag_parts[i]);
+            }
+        }
+        meta["PlayerControlled"] = is_player_controlled(object);
+        {
+            auto& size = meta["Size"] = glz::generic::object_t{};
+            auto& size_excl = size["Exclusive"] = glz::generic::object_t{};
+            auto& size_incl = size["Inclusive"] = glz::generic::object_t{};
+            std::vector<UClass*> all_super_structs{};
+            auto uclass = object->IsA<UStruct>() ? static_cast<UClass*>(object) : object->GetClassPrivate();
+            size["Total"] = uclass->GetPropertiesSize();
+            while (uclass)
+            {
+                all_super_structs.emplace_back(uclass);
+                auto current_class = uclass;
+                uclass = uclass->GetSuperClass();
+                if (uclass == current_class)
+                {
+                    break;
+                }
+            }
+            for (auto it = all_super_structs.begin(); it != all_super_structs.end(); ++it)
+            {
+                auto super = *it;
+                auto super_size = super->GetPropertiesSize();
+                auto supers_super_it = it;
+                ++supers_super_it;
+                if (supers_super_it != all_super_structs.end())
+                {
+                    auto supers_super = *supers_super_it;
+                    super_size -= supers_super->GetPropertiesSize();
+                }
+                size_excl[fmt::format("{}", to_string(super->GetName()))] = super_size;
+                size_incl[fmt::format("{}", to_string(super->GetName()))] = super->GetPropertiesSize();
+            }
+        }
+        // Property values.
+        if (!object->IsA<UStruct>())
+        {
+            auto add_property_value = [&](FProperty* property) {
+                const auto value_container = property->ContainerPtrToValuePtr<void>(object);
+                if (property->IsA<FObjectProperty>())
+                {
+                    const auto object_ptr = *static_cast<UObject**>(value_container);
+                    values[to_string(property->GetName())] = to_string(object_ptr ? object_ptr->GetFullName() : STR("None"));
+                }
+                else
+                {
+                    FString property_text{};
+                    property->ExportTextItem(property_text, value_container, value_container, object, NULL);
+                    values[to_string(property->GetName())] = to_string(*property_text);
+                }
+            };
+            for (const auto property : TFieldRange<FProperty>(object->GetClassPrivate(), EFieldIterationFlags::IncludeDeprecated))
+            {
+                add_property_value(property);
+            }
+            for (UStruct* super_struct : TSuperStructRange(object->GetClassPrivate()))
+            {
+                for (FProperty* property : TFieldRange<FProperty>(super_struct, EFieldIterationFlags::IncludeDeprecated))
+                {
+                    add_property_value(property);
+                }
+            }
+        }
+        if (const auto written = glz::write<glz::opts{.prettify = true}>(json); written.has_value())
+        {
+            return ensure_str(written.value());
+        }
+        else
+        {
+            Output::send<LogLevel::Error>(STR("Error creating JSON: {}\n"), ensure_str(written.error().includer_error));
+            return {};
+        }
     }
 
     auto CurrentDumpNums = MapDumpFileName{};
 
-    void call_generate_static_mesh_file()
+    auto call_generate_static_mesh_file() -> void
     {
         Output::send(STR("Dumping CSV of all loaded static mesh actors, positions and mesh properties\n"));
         static auto dump_actor_class = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/Engine.StaticMeshActor"));
@@ -323,7 +449,7 @@ namespace RC::GUI::Dumpers
         Output::send(STR("Finished dumping CSV of all loaded static mesh actors, positions and mesh properties\n"));
     }
 
-    void call_generate_all_actor_file()
+    auto call_generate_all_actor_file() -> void
     {
         Output::send(STR("Dumping CSV of all loaded actor types, positions and mesh properties\n"));
         StringType file_buffer{};
@@ -334,6 +460,23 @@ namespace RC::GUI::Dumpers
                                File::CreateIfNonExistent::Yes);
         file.write_string_to_file(file_buffer);
         Output::send(STR("Finished dumping CSV of all loaded actor types, positions and mesh properties\n"));
+    }
+
+    auto call_generate_object_as_json(UObject* object) -> void
+    {
+        Output::send(STR("Dumping object ({}) as JSON...\n"), object ? object->GetName() : STR("None"));
+        const StringType file_buffer = generate_object_as_json(object);
+        if (!object || file_buffer.empty())
+        {
+            Output::send<LogLevel::Error>(STR("Was unable to dump object as JSON\n"));
+            return;
+        }
+        auto file = File::open(fmt::format(STR("{}\\IndividualObjectDumps\\{}.json"), UE4SSProgram::get_program().get_working_directory(), object->GetName()),
+                               File::OpenFor::Writing,
+                               File::OverwriteExistingFile::Yes,
+                               File::CreateIfNonExistent::Yes);
+        file.write_string_to_file(file_buffer);
+        Output::send(STR("Finished dumping object as JSON\n"));
     }
 
     auto render() -> void

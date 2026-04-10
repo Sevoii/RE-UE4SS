@@ -2,13 +2,13 @@
 #include <LuaType/LuaAActor.hpp>
 #include <LuaType/LuaCustomProperty.hpp>
 #include <LuaType/LuaFName.hpp>
-#include <LuaType/LuaFString.hpp>
+#include <LuaType/LuaUnrealString.hpp>
 #include <LuaType/LuaFText.hpp>
 #include <LuaType/LuaFWeakObjectPtr.hpp>
 #include <LuaType/LuaTArray.hpp>
 #include <LuaType/LuaTSet.hpp>
 #include <LuaType/LuaTMap.hpp>
-#include <LuaType/LuaTSoftClassPtr.hpp>
+#include <LuaType/LuaTSoftObjectPtr.hpp>
 #include <LuaType/LuaUClass.hpp>
 #include <LuaType/LuaUEnum.hpp>
 #include <LuaType/LuaUFunction.hpp>
@@ -17,6 +17,8 @@
 #include <LuaType/LuaUScriptStruct.hpp>
 #include <LuaType/LuaUStruct.hpp>
 #include <LuaType/LuaUWorld.hpp>
+#include <LuaType/LuaUDataTable.hpp>
+#include <LuaType/LuaXDelegateProperty.hpp>
 #include <LuaType/LuaXObjectProperty.hpp>
 #include <LuaType/LuaXProperty.hpp>
 #pragma warning(disable : 4005)
@@ -24,21 +26,14 @@
 #include <Unreal/Core/Containers/ScriptArray.hpp>
 #include <Unreal/FString.hpp>
 #include <Unreal/FText.hpp>
-#include <Unreal/Property/FArrayProperty.hpp>
-#include <Unreal/Property/FSetProperty.hpp>
-#include <Unreal/Property/FMapProperty.hpp>
-#include <Unreal/Property/FBoolProperty.hpp>
+#include <Unreal/CoreUObject/UObject/UnrealType.hpp>
 #include <Unreal/Property/FEnumProperty.hpp>
-#include <Unreal/Property/FSoftClassProperty.hpp>
-#include <Unreal/Property/FStructProperty.hpp>
-#include <Unreal/Property/FWeakObjectProperty.hpp>
-#include <Unreal/Property/NumericPropertyTypes.hpp>
-#include <Unreal/UClass.hpp>
-#include <Unreal/UEnum.hpp>
-#include <Unreal/UFunction.hpp>
+#include <Unreal/CoreUObject/UObject/Class.hpp>
 #include <Unreal/UInterface.hpp>
-#include <Unreal/UScriptStruct.hpp>
 #include <Unreal/World.hpp>
+#include <Unreal/Engine/UDataTable.hpp>
+#include <UnrealCustom/CustomProperty.hpp>
+
 #pragma warning(default : 4005)
 #include <DynamicOutput/DynamicOutput.hpp>
 #include <Helpers/Integer.hpp>
@@ -46,27 +41,39 @@
 namespace RC::LuaType
 {
     std::unordered_set<size_t> s_lua_unreal_objects{};
+    std::mutex s_lua_unreal_objects_map_mutex{};
 
     auto add_to_global_unreal_objects_map(Unreal::UObject* object) -> void
     {
         if (object)
         {
+            std::lock_guard lock{s_lua_unreal_objects_map_mutex};
             s_lua_unreal_objects.emplace(object->HashObject());
+        }
+    }
+
+    auto remove_from_global_unreal_objects_map(const Unreal::UObject* object) -> void
+    {
+        if (object)
+        {
+            std::lock_guard lock{s_lua_unreal_objects_map_mutex};
+            if (const auto it = s_lua_unreal_objects.find(object->HashObject()); it != s_lua_unreal_objects.end())
+            {
+                s_lua_unreal_objects.erase(it);
+            }
         }
     }
 
     auto is_object_in_global_unreal_object_map(Unreal::UObject* object) -> bool
     {
+        std::lock_guard lock{s_lua_unreal_objects_map_mutex};
         return object && s_lua_unreal_objects.contains(object->HashObject());
     }
 
     FLuaObjectDeleteListener FLuaObjectDeleteListener::s_lua_object_delete_listener{};
     void FLuaObjectDeleteListener::NotifyUObjectDeleted(const Unreal::UObjectBase* object, [[maybe_unused]] int32_t index)
     {
-        if (auto it = s_lua_unreal_objects.find(static_cast<const Unreal::UObject*>(object)->HashObject()); it != s_lua_unreal_objects.end())
-        {
-            s_lua_unreal_objects.erase(it);
-        }
+        remove_from_global_unreal_objects_map(static_cast<const Unreal::UObject*>(object));
     }
 
     auto call_ufunction_from_lua(const LuaMadeSimple::Lua& lua) -> int
@@ -147,7 +154,7 @@ namespace RC::LuaType
 
             // for (uint8_t i = 0; i < num_expected_params; ++i)
             // uint8_t i = 0;
-            for (Unreal::FProperty* param_next : func->ForEachProperty())
+            for (Unreal::FProperty* param_next : Unreal::TFieldRange<Unreal::FProperty>(func, Unreal::EFieldIterationFlags::IncludeDeprecated))
             {
                 // if (i > 0)
                 //{
@@ -339,6 +346,10 @@ namespace RC::LuaType
             ScriptStructWrapper script_struct_wrapper{static_cast<Unreal::UScriptStruct*>(object), nullptr, nullptr};
             UScriptStruct::construct(lua, script_struct_wrapper);
         }
+        else if (object->IsA<Unreal::UDataTable>())
+        {
+            UDataTable::construct(lua, static_cast<Unreal::UDataTable*>(object));
+        }
         else if (object->IsA<Unreal::UStruct>())
         {
             UStruct::construct(lua, static_cast<Unreal::UStruct*>(object));
@@ -397,12 +408,12 @@ namespace RC::LuaType
             auto_construct_object(params.lua, *property_value);
             break;
         case Operation::Set: {
-            if (params.lua.is_userdata())
+            if (params.lua.is_userdata(params.stored_at_index))
             {
                 const auto& lua_object = params.lua.get_userdata<LuaType::UObject>(params.stored_at_index);
                 *property_value = lua_object.get_remote_cpp_object();
             }
-            else if (params.lua.is_nil())
+            else if (params.lua.is_nil(params.stored_at_index))
             {
                 params.lua.discard_value(params.stored_at_index);
                 *property_value = nullptr;
@@ -433,12 +444,12 @@ namespace RC::LuaType
             LuaType::UClass::construct(params.lua, *property_value);
             break;
         case Operation::Set: {
-            if (params.lua.is_userdata())
+            if (params.lua.is_userdata(params.stored_at_index))
             {
                 const auto& lua_object = params.lua.get_userdata<LuaType::UClass>(params.stored_at_index);
                 *property_value = lua_object.get_remote_cpp_object();
             }
-            else if (params.lua.is_nil())
+            else if (params.lua.is_nil(params.stored_at_index))
             {
                 params.lua.discard_value(params.stored_at_index);
             }
@@ -528,10 +539,8 @@ namespace RC::LuaType
             return;
         }
 
-        for (Unreal::FProperty* field : script_struct->ForEachPropertyInChain())
-        {
+        auto handle_property = [&](Unreal::FProperty* field, const std::string& field_name) {
             Unreal::FName field_type_fname = field->GetClass().GetFName();
-            const std::string field_name = to_utf8_string(field->GetName());
 
             // Push the field name (key for the table)
             lua_pushstring(lua.get_lua_state(), field_name.c_str());
@@ -540,7 +549,7 @@ namespace RC::LuaType
             // For lua_rawget, we need the actual stack position of the table
             // If table_index is positive, it stays the same even after pushing the key
             // If it's negative, we need to adjust for the key we just pushed
-            
+
             // Adjust index for negative values after pushing key
             int adjusted_index = table_index;
             if (table_index < 0)
@@ -554,7 +563,7 @@ namespace RC::LuaType
             if (table_value_type == LUA_TNIL || table_value_type == LUA_TNONE)
             {
                 lua.discard_value(-1);
-                continue;
+                return;
             }
 
             int32_t name_comparison_index = field_type_fname.GetComparisonIndex();
@@ -585,6 +594,16 @@ namespace RC::LuaType
                         );
 
             }
+        };
+
+        LuaCustomProperty::StaticStorage::property_list.for_each(script_struct, [&](LuaCustomProperty const& lua_property) {
+            handle_property(lua_property.m_property.get(), to_utf8_string(lua_property.m_name));
+            return true;
+        });
+
+        for (Unreal::FProperty* field : Unreal::TFieldRange<Unreal::FProperty>(script_struct, Unreal::EFieldIterationFlags::IncludeSuper | Unreal::EFieldIterationFlags::IncludeDeprecated))
+        {
+            handle_property(field, to_utf8_string(field->GetName()));
         }
     }
 
@@ -610,13 +629,9 @@ namespace RC::LuaType
             return;
         }
 
-        LuaMadeSimple::Lua::Table lua_table = create_new_table
-                                                  ? lua.prepare_new_table()
-                                                  : lua.get_table();
+        LuaMadeSimple::Lua::Table lua_table = create_new_table ? lua.prepare_new_table() : lua.get_table();
 
-        for (Unreal::FProperty* field : script_struct->ForEachPropertyInChain())
-        {
-            std::string field_name = to_utf8_string(field->GetName());
+        auto handle_property = [&](Unreal::FProperty* field, const std::string& field_name) {
             Unreal::FName field_type_fname = field->GetClass().GetFName();
             int32_t name_comparison_index = field_type_fname.GetComparisonIndex();
 
@@ -633,12 +648,19 @@ namespace RC::LuaType
                     int32_t inner_comparison_index = inner->GetClass().GetFName().GetComparisonIndex();
                     can_handle = StaticState::m_property_value_pushers.contains(inner_comparison_index);
                 }
+                else if (field->IsA<Unreal::FSetProperty>())
+                {
+                    auto* set_prop = static_cast<Unreal::FSetProperty*>(field);
+                    auto* element = set_prop->GetElementProp();
+                    int32_t element_comparison_index = element->GetClass().GetFName().GetComparisonIndex();
+                    can_handle = StaticState::m_property_value_pushers.contains(element_comparison_index);
+                }
                 else if (field->IsA<Unreal::FMapProperty>())
                 {
                     auto* map_prop = static_cast<Unreal::FMapProperty*>(field);
                     int32_t key_index = map_prop->GetKeyProp()->GetClass().GetFName().GetComparisonIndex();
                     int32_t value_index = map_prop->GetValueProp()->GetClass().GetFName().GetComparisonIndex();
-                    can_handle = StaticState::m_property_value_pushers.contains(key_index) && 
+                    can_handle = StaticState::m_property_value_pushers.contains(key_index) &&
                                  StaticState::m_property_value_pushers.contains(value_index);
                 }
             }
@@ -667,6 +689,16 @@ namespace RC::LuaType
                         field_type_fname.ToString()
                         );
             }
+        };
+
+        LuaCustomProperty::StaticStorage::property_list.for_each(script_struct, [&](LuaCustomProperty const& lua_property) {
+            handle_property(lua_property.m_property.get(), to_utf8_string(lua_property.m_name));
+            return true;
+        });
+
+        for (Unreal::FProperty* field : Unreal::TFieldRange<Unreal::FProperty>(script_struct, Unreal::EFieldIterationFlags::IncludeSuper | Unreal::EFieldIterationFlags::IncludeDeprecated))
+        {
+            handle_property(field, to_utf8_string(field->GetName()));
         }
 
         lua_table.make_local();
@@ -702,19 +734,30 @@ namespace RC::LuaType
         };
 
         auto lua_to_memory = [&]() {
-            if (params.lua.is_userdata())
+            if (params.lua.is_userdata(params.stored_at_index))
             {
                 // StructData as userdata
-                params.throw_error("push_structproperty::lua_to_memory", "StructData as userdata is not yet implemented but there's userdata on the stack");
+                auto& lua_scriptstruct = params.lua.get_userdata<UScriptStruct>().get_local_cpp_object();
+                if (lua_scriptstruct.script_struct == script_struct)
+                {
+                    struct_property->CopyCompleteValue(params.data, lua_scriptstruct.get_data_ptr());
+                }
+                else
+                {
+                    params.throw_error("push_structproperty::lua_to_memory",
+                                       fmt::format("Can't copy struct of type {} into {}",
+                                                   to_string(lua_scriptstruct.script_struct->GetName()),
+                                                   to_string(script_struct->GetName())));
+                }
             }
-            else if (params.lua.is_table())
+            else if (params.lua.is_table(params.stored_at_index))
             {
                 // StructData as table
                 lua_table_to_memory();
             }
-            else if (params.lua.is_nil())
+            else if (params.lua.is_nil(params.stored_at_index))
             {
-                params.lua.discard_value();
+                params.lua.discard_value(params.stored_at_index);
             }
             else
             {
@@ -1480,16 +1523,61 @@ namespace RC::LuaType
             table.make_global(prop_name);
             // Make global table to store enum name/value pairs -> END
 
-            // Push the actual enum value to the Lua stack
-            params.lua.set_integer(*static_cast<uint8_t*>(params.data));
+            // Push the enum value to the Lua stack based on underlying type size and signedness
+            auto underlying_prop = static_cast<Unreal::FEnumProperty*>(params.property)->GetUnderlyingProperty();
+            auto cast_flags = underlying_prop->GetClass().GetClassCastFlags();
+            constexpr auto unsigned_flags = Unreal::CASTCLASS_FByteProperty | Unreal::CASTCLASS_FUInt16Property |
+                                            Unreal::CASTCLASS_FUInt32Property | Unreal::CASTCLASS_FUInt64Property;
+            bool is_unsigned = (cast_flags & unsigned_flags) != 0;
+
+            switch (underlying_prop->GetElementSize())
+            {
+            case 1:
+                params.lua.set_integer(is_unsigned ? static_cast<int64_t>(*static_cast<uint8_t*>(params.data))
+                                                   : static_cast<int64_t>(*static_cast<int8_t*>(params.data)));
+                break;
+            case 2:
+                params.lua.set_integer(is_unsigned ? static_cast<int64_t>(*static_cast<uint16_t*>(params.data))
+                                                   : static_cast<int64_t>(*static_cast<int16_t*>(params.data)));
+                break;
+            case 4:
+                params.lua.set_integer(is_unsigned ? static_cast<int64_t>(*static_cast<uint32_t*>(params.data))
+                                                   : static_cast<int64_t>(*static_cast<int32_t*>(params.data)));
+                break;
+            case 8:
+                params.lua.set_integer(*static_cast<int64_t*>(params.data));
+                break;
+            default:
+                params.throw_error("push_enumproperty", "Unsupported enum underlying type size");
+                break;
+            }
 
             return;
         }
-        case Operation::Set:
-            // TODO: Verify that this works
-            // TODO: Bounds checking to make sure we don't set an invalid uint8_t because Lua can send us up to 64 bits
-            *static_cast<uint8_t*>(params.data) = static_cast<uint8_t>(params.lua.get_integer(params.stored_at_index));
+        case Operation::Set: {
+            // For Set, signedness doesn't matter - bit pattern is preserved
+            auto underlying_prop = static_cast<Unreal::FEnumProperty*>(params.property)->GetUnderlyingProperty();
+            int64_t value = params.lua.get_integer(params.stored_at_index);
+            switch (underlying_prop->GetElementSize())
+            {
+            case 1:
+                *static_cast<uint8_t*>(params.data) = static_cast<uint8_t>(value);
+                break;
+            case 2:
+                *static_cast<uint16_t*>(params.data) = static_cast<uint16_t>(value);
+                break;
+            case 4:
+                *static_cast<uint32_t*>(params.data) = static_cast<uint32_t>(value);
+                break;
+            case 8:
+                *static_cast<uint64_t*>(params.data) = static_cast<uint64_t>(value);
+                break;
+            default:
+                params.throw_error("push_enumproperty", "Unsupported enum underlying type size");
+                break;
+            }
             return;
+        }
         case Operation::GetParam:
             // TODO: Verify that this works
             RemoteUnrealParam::construct(params.lua, params.data, params.base, params.property);
@@ -1622,7 +1710,7 @@ namespace RC::LuaType
             else if (params.lua.is_userdata(params.stored_at_index))
             {
                 auto& rhs = params.lua.get_userdata<LuaType::FString>(params.stored_at_index);
-                string->SetCharArray(rhs.get_local_cpp_object().GetCharTArray());
+                string->SetCharArray(rhs.get_local_cpp_object().GetCharArray());
             }
             else
             {
@@ -1641,22 +1729,106 @@ namespace RC::LuaType
         params.throw_error("push_strproperty", "Operation not supported");
     }
 
-    auto push_softclassproperty(const PusherParams& params) -> void
+    auto push_utf8strproperty(const PusherParams& params) -> void
     {
-        auto soft_ptr = static_cast<Unreal::FSoftObjectPtr*>(params.data);
-        if (!soft_ptr)
+        Unreal::FUtf8String* string = static_cast<Unreal::FUtf8String*>(params.data);
+        if (!string)
         {
-            params.throw_error("push_softclassproperty", "data pointer is nullptr");
+            params.throw_error("push_utf8strproperty", "data pointer is nullptr");
         }
 
         switch (params.operation)
         {
         case Operation::GetNonTrivialLocal:
         case Operation::Get:
-            LuaType::TSoftClassPtr::construct(params.lua, *soft_ptr);
+            LuaType::FUtf8String::construct(params.lua, string);
             return;
         case Operation::Set: {
-            auto& lua_object = params.lua.get_userdata<LuaType::TSoftClassPtr>(params.stored_at_index);
+            if (params.lua.is_string(params.stored_at_index))
+            {
+                auto lua_string = params.lua.get_string(params.stored_at_index);
+                *string = Unreal::FUtf8String(reinterpret_cast<const Unreal::UTF8CHAR*>(lua_string.data()));
+            }
+            else if (params.lua.is_userdata(params.stored_at_index))
+            {
+                auto& rhs = params.lua.get_userdata<LuaType::FUtf8String>(params.stored_at_index);
+                *string = rhs.get_local_cpp_object();
+            }
+            else
+            {
+                params.throw_error("push_utf8strproperty", "Utf8StrProperty can only be set to a string or FUtf8String");
+            }
+            return;
+        }
+        case Operation::GetParam:
+            RemoteUnrealParam::construct(params.lua, params.data, params.base, params.property);
+            return;
+        default:
+            params.throw_error("push_utf8strproperty", "Unhandled Operation");
+            break;
+        }
+
+        params.throw_error("push_utf8strproperty", "Operation not supported");
+    }
+
+    auto push_ansistrproperty(const PusherParams& params) -> void
+    {
+        Unreal::FAnsiString* string = static_cast<Unreal::FAnsiString*>(params.data);
+        if (!string)
+        {
+            params.throw_error("push_ansistrproperty", "data pointer is nullptr");
+        }
+
+        switch (params.operation)
+        {
+        case Operation::GetNonTrivialLocal:
+        case Operation::Get:
+            LuaType::FAnsiString::construct(params.lua, string);
+            return;
+        case Operation::Set: {
+            if (params.lua.is_string(params.stored_at_index))
+            {
+                auto lua_string = params.lua.get_string(params.stored_at_index);
+                *string = Unreal::FAnsiString(lua_string.data());
+            }
+            else if (params.lua.is_userdata(params.stored_at_index))
+            {
+                auto& rhs = params.lua.get_userdata<LuaType::FAnsiString>(params.stored_at_index);
+                *string = rhs.get_local_cpp_object();
+            }
+            else
+            {
+                params.throw_error("push_ansistrproperty", "AnsiStrProperty can only be set to a string or FAnsiString");
+            }
+            return;
+        }
+        case Operation::GetParam:
+            RemoteUnrealParam::construct(params.lua, params.data, params.base, params.property);
+            return;
+        default:
+            params.throw_error("push_ansistrproperty", "Unhandled Operation");
+            break;
+        }
+
+        params.throw_error("push_ansistrproperty", "Operation not supported");
+    }
+
+    auto push_softobjectproperty(const PusherParams& params) -> void
+    {
+        auto soft_ptr = static_cast<Unreal::FSoftObjectPtr*>(params.data);
+        if (!soft_ptr)
+        {
+            params.throw_error("push_softobjectproperty", "data pointer is nullptr");
+        }
+
+        switch (params.operation)
+        {
+        case Operation::GetNonTrivialLocal:
+        case Operation::Get:
+            LuaType::TSoftObjectPtr::construct(params.lua, *soft_ptr);
+            return;
+        case Operation::Set: {
+            auto& lua_object = params.lua.get_userdata<LuaType::TSoftObjectPtr>(params.stored_at_index);
             *soft_ptr = lua_object.get_local_cpp_object();
             return;
         }
@@ -1664,11 +1836,11 @@ namespace RC::LuaType
             RemoteUnrealParam::construct(params.lua, params.data, params.base, params.property);
             return;
         default:
-            params.throw_error("push_softclassproperty", "Unhandled Operation");
+            params.throw_error("push_softobjectproperty", "Unhandled Operation");
             break;
         }
 
-        params.throw_error("push_softclassproperty", "Operation not supported");
+        params.throw_error("push_softobjectproperty", "Operation not supported");
     }
 
     auto push_interfaceproperty(const PusherParams& params) -> void
@@ -1687,12 +1859,12 @@ namespace RC::LuaType
             auto_construct_object(params.lua, *property_value);
             break;
         case Operation::Set: {
-            if (params.lua.is_userdata())
+            if (params.lua.is_userdata(params.stored_at_index))
             {
                 const auto& lua_object = params.lua.get_userdata<LuaType::UInterface>(params.stored_at_index);
                 *property_value = lua_object.get_remote_cpp_object();
             }
-            else if (params.lua.is_nil())
+            else if (params.lua.is_nil(params.stored_at_index))
             {
                 params.lua.discard_value(params.stored_at_index);
                 *property_value = nullptr;
@@ -1708,6 +1880,220 @@ namespace RC::LuaType
             break;
         default:
             params.throw_error("push_interfaceproperty", "Operation not supported");
+            break;
+        }
+    }
+
+    auto push_delegateproperty(const PusherParams& params) -> void
+    {
+        using namespace Unreal;
+        auto* delegate_value = static_cast<FScriptDelegate*>(params.data);
+        if (!delegate_value)
+        {
+            params.throw_error("push_delegateproperty", "data pointer is nullptr");
+        }
+
+        switch (params.operation)
+        {
+        case Operation::GetNonTrivialLocal:
+        case Operation::Get: {
+            // Return a table with {Object = UObject, FunctionName = FName}
+            LuaMadeSimple::Lua::Table lua_table = params.lua.prepare_new_table();
+
+            lua_table.add_key("Object");
+            auto_construct_object(params.lua, delegate_value->GetUObject());
+            lua_table.fuse_pair();
+
+            lua_table.add_key("FunctionName");
+            FName::construct(params.lua, delegate_value->GetFunctionName());
+            lua_table.fuse_pair();
+
+            lua_table.make_local();
+            break;
+        }
+        case Operation::Set: {
+            if (params.lua.is_table(params.stored_at_index))
+            {
+                lua_pushstring(params.lua.get_lua_state(), "Object");
+                int adjusted_index = params.stored_at_index;
+                if (params.stored_at_index < 0)
+                {
+                    adjusted_index = params.stored_at_index - 1;
+                }
+                lua_rawget(params.lua.get_lua_state(), adjusted_index);
+
+                Unreal::UObject* obj = nullptr;
+                if (params.lua.is_userdata(-1))
+                {
+                    const auto& lua_object = params.lua.get_userdata<LuaType::UObject>(-1);
+                    obj = lua_object.get_remote_cpp_object();
+                }
+                params.lua.discard_value();
+
+                lua_pushstring(params.lua.get_lua_state(), "FunctionName");
+                lua_rawget(params.lua.get_lua_state(), adjusted_index);
+
+                Unreal::FName fname = NAME_None;
+                if (params.lua.is_userdata(-1))
+                {
+                    auto& lua_fname = params.lua.get_userdata<LuaType::FName>(-1);
+                    fname = lua_fname.get_local_cpp_object();
+                }
+                params.lua.discard_value();
+
+                // Bind the delegate - this modifies the existing FWeakObjectPtr which calls
+                // the engine's assignment operator that will allocate serial numbers
+                delegate_value->BindUFunction(obj, fname);
+                params.lua.discard_value(params.stored_at_index);
+            }
+            else if (params.lua.is_nil(params.stored_at_index))
+            {
+                delegate_value->Clear();
+                params.lua.discard_value(params.stored_at_index);
+            }
+            else
+            {
+                params.throw_error("push_delegateproperty", "Value must be a table {Object = UObject, FunctionName = FName} or nil");
+            }
+            break;
+        }
+        case Operation::GetParam:
+            RemoteUnrealParam::construct(params.lua, params.data, params.base, params.property);
+            break;
+        default:
+            params.throw_error("push_delegateproperty", "Operation not supported");
+            break;
+        }
+    }
+
+    auto push_multicastdelegateproperty(const PusherParams& params) -> void
+    {
+        using namespace Unreal;
+
+        auto* delegate_property = static_cast<FMulticastDelegateProperty*>(params.property);
+        if (!delegate_property)
+        {
+            params.throw_error("push_multicastdelegateproperty", "property is not FMulticastDelegateProperty");
+        }
+
+        switch (params.operation)
+        {
+        case Operation::Get:
+            XMulticastDelegateProperty::construct(params);
+            break;
+        case Operation::GetNonTrivialLocal: {
+            const FMulticastScriptDelegate* delegate_value = delegate_property->GetMulticastDelegate(params.data);
+            if (!delegate_value)
+            {
+                params.lua.set_nil();
+                break;
+            }
+
+            LuaMadeSimple::Lua::Table lua_table = params.lua.prepare_new_table();
+
+            int32 count = delegate_value->Num();
+            for (int32 i = 0; i < count; ++i)
+            {
+                lua_table.add_key(i + 1); // Lua is 1-indexed
+
+                LuaMadeSimple::Lua::Table delegate_entry = params.lua.prepare_new_table();
+
+                delegate_entry.add_key("Object");
+                auto_construct_object(params.lua, delegate_value->InvocationList[i].GetUObject());
+                delegate_entry.fuse_pair();
+
+                delegate_entry.add_key("FunctionName");
+                FName::construct(params.lua, delegate_value->InvocationList[i].GetFunctionName());
+                delegate_entry.fuse_pair();
+
+                delegate_entry.make_local();
+                lua_table.fuse_pair(); // Set array element
+            }
+
+            lua_table.make_local();
+            break;
+        }
+        case Operation::Set:
+            // Multicast delegates cannot be set directly. Use the property wrapper methods instead:
+            // local prop = obj.OnSomething
+            // prop:Add(targetObj, FName("FunctionName"))
+            // prop:Remove(targetObj, FName("FunctionName"))
+            // prop:Clear()
+            params.throw_error("push_multicastdelegateproperty",
+                               "Multicast delegate values are read-only. Use property methods: GetPropertyByName():Add/Remove/Clear");
+            break;
+        case Operation::GetParam:
+            RemoteUnrealParam::construct(params.lua, params.data, params.base, params.property);
+            break;
+        default:
+            params.throw_error("push_multicastdelegateproperty", "Operation not supported");
+            break;
+        }
+    }
+
+    auto push_multicastsparsedelegateproperty(const PusherParams& params) -> void
+    {
+        using namespace Unreal;
+
+        // Sparse delegates work similarly to regular multicast delegates
+        // The main difference is they use 1 byte + global storage instead of inline InvocationList
+        auto* delegate_property = static_cast<FMulticastSparseDelegateProperty*>(params.property);
+        if (!delegate_property)
+        {
+            params.throw_error("push_multicastsparsedelegateproperty", "property is not FMulticastSparseDelegateProperty");
+        }
+
+        switch (params.operation)
+        {
+        case Operation::Get:
+            XMulticastSparseDelegateProperty::construct(params);
+            break;
+        case Operation::GetNonTrivialLocal: {
+            const FMulticastScriptDelegate* delegate_value = delegate_property->GetMulticastDelegate(params.data);
+            if (!delegate_value)
+            {
+                params.lua.set_nil();
+                break;
+            }
+
+            LuaMadeSimple::Lua::Table lua_table = params.lua.prepare_new_table();
+
+            int32 count = delegate_value->Num();
+            for (int32 i = 0; i < count; ++i)
+            {
+                lua_table.add_key(i + 1); // Lua is 1-indexed
+
+                LuaMadeSimple::Lua::Table delegate_entry = params.lua.prepare_new_table();
+
+                delegate_entry.add_key("Object");
+                auto_construct_object(params.lua, delegate_value->InvocationList[i].GetUObject());
+                delegate_entry.fuse_pair();
+
+                delegate_entry.add_key("FunctionName");
+                FName::construct(params.lua, delegate_value->InvocationList[i].GetFunctionName());
+                delegate_entry.fuse_pair();
+
+                delegate_entry.make_local();
+                lua_table.fuse_pair();
+            }
+
+            lua_table.make_local();
+            break;
+        }
+        case Operation::Set:
+            // Multicast delegates cannot be set directly. Use the property wrapper methods instead:
+            // local prop = obj.OnSomething
+            // prop:Add(targetObj, FName("FunctionName"))
+            // prop:Remove(targetObj, FName("FunctionName"))
+            // prop:Clear() 
+            params.throw_error("push_multicastsparsedelegateproperty",
+                               "Sparse multicast delegate values are read-only. Use property methods: GetPropertyByName():Add/Remove/Clear");
+            break;
+        case Operation::GetParam:
+            RemoteUnrealParam::construct(params.lua, params.data, params.base, params.property);
+            break;
+        default:
+            params.throw_error("push_multicastsparsedelegateproperty", "Operation not supported");
             break;
         }
     }
@@ -1878,15 +2264,6 @@ Overloads:
 
     auto RemoteUnrealParam::setup_metamethods(BaseObject& base_object) -> void
     {
-        base_object.get_metamethods().create(LuaMadeSimple::Lua::MetaMethod::Index, [](const LuaMadeSimple::Lua& lua) -> int {
-            prepare_to_handle(Operation::Get, lua);
-            return 1;
-        });
-
-        base_object.get_metamethods().create(LuaMadeSimple::Lua::MetaMethod::NewIndex, [](const LuaMadeSimple::Lua& lua) -> int {
-            prepare_to_handle(Operation::Set, lua);
-            return 0;
-        });
     }
 
     auto RemoteUnrealParam::setup_member_functions(LuaMadeSimple::Lua::Table& table) -> void

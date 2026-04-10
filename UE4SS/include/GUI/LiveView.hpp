@@ -99,6 +99,8 @@ namespace RC::GUI
         bool m_modal_edit_property_value_is_open{};
         bool m_modal_edit_property_value_opened_this_frame{};
         bool m_modal_edit_property_value_error_unable_to_edit{};
+        bool m_modal_search_by_address_error_not_hex{};
+        bool m_modal_search_by_address_error_out_of_range{};
         bool m_listeners_set{};
         bool m_listeners_allowed{};
         bool m_is_initialized{};
@@ -140,6 +142,7 @@ namespace RC::GUI
         static bool s_watches_loaded_from_disk;
         static bool s_filters_loaded_from_disk;
         static bool s_use_regex_for_search;
+        static bool s_search_by_address;
 
       private:
         enum class AffectsHistory
@@ -184,8 +187,8 @@ namespace RC::GUI
 
       private:
         auto collapse_all_except(void* except_id) -> void;
-        auto search() -> void;
-        auto search_by_name() -> void;
+        auto search(bool apply_filters_when_not_searching = false) -> void;
+        auto make_filtered_set(bool ignore_name = false) -> void;
         auto select_object(size_t index, const FUObjectItem* object_item, UObject* object, AffectsHistory = AffectsHistory::Yes) -> void;
         auto select_property(size_t index, FProperty* property, AffectsHistory affects_history) -> void;
         auto get_selected_object_or_property() -> const ObjectOrProperty&;
@@ -241,6 +244,8 @@ namespace RC::GUI
         static auto process_function_pre_watch(Unreal::UnrealScriptFunctionCallableContext& context, void*) -> void;
         static auto process_function_post_watch(Unreal::UnrealScriptFunctionCallableContext& context, void*) -> void;
     };
+
+    auto is_player_controlled(UObject* object) -> bool;
 } // namespace RC::GUI
 
 namespace std
